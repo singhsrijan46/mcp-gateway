@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,6 +62,8 @@ type ExtProcServer struct {
 	// initGroup serializes backend session initialization per (gatewaySessionID, serverName)
 	// pair, preventing concurrent tool calls from creating duplicate backend sessions.
 	initGroup singleflight.Group
+	// activeSessions tracks active client connections per (gatewaySessionID/serverName)
+	activeSessions sync.Map
 }
 
 // OnConfigChange is used to register the router for config changes

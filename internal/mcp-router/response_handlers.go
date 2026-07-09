@@ -6,6 +6,7 @@ import (
 
 	extprochttp "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	eppb "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -51,6 +52,16 @@ func (s *ExtProcServer) HandleResponseHeaders(ctx context.Context, responseHeade
 		if err := s.SessionCache.RemoveServerSession(ctx, req.GetSessionID(), req.serverName); err != nil {
 			// not much we can do here log and continue
 			s.Logger.ErrorContext(ctx, "failed to remove server session ", "server", req.serverName, "session", req.GetSessionID())
+		}
+		groupKey := req.GetSessionID() + "/" + req.serverName
+		if val, ok := s.activeSessions.Load(groupKey); ok {
+			if clientSession, ok := val.(*mcp.ClientSession); ok {
+				s.Logger.DebugContext(ctx, "closing client connection on 404 response", "server", req.serverName, "session", req.GetSessionID())
+				if err := clientSession.Close(); err != nil {
+					s.Logger.ErrorContext(ctx, "failed to close client connection on 404 response", "server", req.serverName, "error", err)
+				}
+			}
+			s.activeSessions.Delete(groupKey)
 		}
 	}
 

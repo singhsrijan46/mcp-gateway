@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Kuadrant/mcp-gateway/internal/broker"
 	"github.com/Kuadrant/mcp-gateway/internal/broker/upstream"
@@ -692,6 +693,90 @@ func TestHandleResponseHeaders_SuccessStatusDoesNotDeleteUserToken(t *testing.T)
 	_, ok, err := cache.GetUserToken(context.Background(), gatewaySessionID, serverName)
 	require.NoError(t, err)
 	require.True(t, ok)
+}
+
+func TestHandleResponseHeaders_404ClosesActiveClientSession(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+	cache, err := session.NewCache()
+	require.NoError(t, err)
+
+	server := &ExtProcServer{
+		Logger:       logger,
+		SessionCache: cache,
+		Broker:       newMockBroker(nil, map[string]string{}),
+	}
+
+	gatewaySessionID := "gateway-session-123"
+	serverName := "test-server"
+
+	// create a real client session using in-memory transports
+	ct, st := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	dummyServer := mcp.NewServer(&mcp.Implementation{Name: "dummy", Version: "0.0.1"}, nil)
+	go func() {
+		_, _ = dummyServer.Connect(ctx, st, nil)
+	}()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "client", Version: "0.0.1"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	require.NoError(t, err)
+
+	// Add the session to activeSessions
+	groupKey := gatewaySessionID + "/" + serverName
+	server.activeSessions.Store(groupKey, cs)
+
+	// request headers with gateway session ID
+	requestHeaders := &eppb.HttpHeaders{
+		Headers: &corev3.HeaderMap{
+			Headers: []*corev3.HeaderValue{
+				{
+					Key:      "mcp-session-id",
+					RawValue: []byte(gatewaySessionID),
+				},
+			},
+		},
+	}
+
+	// response headers with 404 status
+	responseHeaders := &eppb.HttpHeaders{
+		Headers: &corev3.HeaderMap{
+			Headers: []*corev3.HeaderValue{
+				{
+					Key:      ":status",
+					RawValue: []byte("404"),
+				},
+			},
+		},
+	}
+
+	mcpReq := &MCPRequest{
+		sessionID:  gatewaySessionID,
+		serverName: serverName,
+		Method:     "tools/call",
+	}
+
+	responses, err := server.HandleResponseHeaders(context.Background(), responseHeaders, requestHeaders, mcpReq)
+	require.NoError(t, err)
+	require.Len(t, responses, 1)
+
+	// verify the active session was removed from s.activeSessions
+	_, exists := server.activeSessions.Load(groupKey)
+	require.False(t, exists)
+
+	// verify client session is closed
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cs.Wait()
+	}()
+
+	select {
+	case <-waitDone:
+		// session was closed successfully!
+	case <-time.After(time.Second * 5):
+		t.Fatal("expected client session to be closed")
+	}
 }
 
 func newMockBroker(svrConfigs []*config.MCPServer, tool2svr map[string]string) broker.MCPBroker {

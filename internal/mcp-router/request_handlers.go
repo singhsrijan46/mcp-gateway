@@ -773,11 +773,13 @@ func (s *ExtProcServer) initializeMCPServerSession(ctx context.Context, mcpReq *
 			mcpotel.SpanError(initSpan, err, "failed to initialize backend session")
 			return "", NewRouterErrorf(500, "failed to create session for mcp server: %w", err)
 		}
+		s.activeSessions.Store(groupKey, clientHandle)
 		var sessionCloser = func() {
 			// use a fresh context: the request-scoped ctx is canceled long before this fires
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cleanupCancel()
 			s.Logger.DebugContext(cleanupCtx, "gateway session expired closing client", "Session ", mcpReq.GetSessionID())
+			s.activeSessions.Delete(groupKey)
 			if err := clientHandle.Close(); err != nil {
 				s.Logger.DebugContext(cleanupCtx, "failed to close client connection", "err", err)
 			}
@@ -818,6 +820,7 @@ func (s *ExtProcServer) initializeMCPServerSession(ctx context.Context, mcpReq *
 			storeSpan.End()
 			if storeErr != nil {
 				s.Logger.ErrorContext(ctx, "failed to add remote session to cache", "error", storeErr)
+				s.activeSessions.Delete(groupKey)
 				// close the handle immediately; the timer is not yet armed so this is the only cleanup path
 				if closeErr := clientHandle.Close(); closeErr != nil {
 					s.Logger.DebugContext(ctx, "failed to close client connection on store error", "err", closeErr)
